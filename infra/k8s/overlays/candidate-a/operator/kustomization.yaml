@@ -464,10 +464,6 @@ patches:
       kind: Deployment
       name: node-app
     patch: |
-      # One-time legacy writer cutover; restore RollingUpdate after all operator lanes prove v2.
-      - op: replace
-        path: /spec/strategy
-        value: {type: Recreate}
       - op: add
         path: /spec/template/spec/initContainers/-
         value:
@@ -476,7 +472,7 @@ patches:
           command:
             - /bin/sh
             - -c
-            - exec node --input-type=module -e 'import { migrateOperatorAfterNativeDrain } from "/app/nodes/operator/app/migrate-doltgres.mjs"; await migrateOperatorAfterNativeDrain("/app/nodes/operator/app/doltgres-migrations")'
+            - exec node /app/nodes/operator/app/migrate-doltgres.mjs /app/nodes/operator/app/doltgres-migrations
           envFrom:
             - configMapRef:
                 name: operator-node-app-config
@@ -608,3 +604,7 @@ patches:
                     value: candidate-a
                   - name: FORK_DOMAIN_ROOT
                     value: cognidao.org
+  - target:
+      kind: Deployment
+      name: node-app
+    path: .prepare-init-compatibility.json
