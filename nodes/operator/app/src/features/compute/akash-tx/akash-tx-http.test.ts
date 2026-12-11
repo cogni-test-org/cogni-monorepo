@@ -98,6 +98,218 @@ function dispatcherFor(actuator: AkashTxActuatorPort) {
   return createAkashTxDispatcher({ actuator, token: TOKEN });
 }
 
+describe("akash-tx account_unfunded wire (bug.5685)", () => {
+  it("is a retryable 409 that carries nothingBilling: true on the wire", async () => {
+    const dispatch = dispatcherFor(
+      stubActuator({
+        create: async () => {
+          throw new AkashTxError(
+            "account_unfunded",
+            "Console request failed with HTTP 402 (code=insufficient_balance)",
+            undefined,
+            true
+          );
+        },
+      })
+    );
+    const res = await dispatch({
+      method: "POST",
+      path: "/v1/akash/create",
+      authorization: AUTH,
+      body: JSON.stringify(VALID_CREATE),
+    });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({
+      code: "account_unfunded",
+      nothingBilling: true,
+    });
+  });
+});
+
+describe("akash-tx create excludeProviders (task.5400)", () => {
+  const BLUE = "akash1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
+  const create = async (
+    extra: Record<string, unknown>
+  ): Promise<{ status: number; received: Record<string, unknown>[] }> => {
+    const received: Record<string, unknown>[] = [];
+    const dispatch = dispatcherFor(
+      stubActuator({
+        create: async (input) => {
+          received.push(input as unknown as Record<string, unknown>);
+          return {
+            externalName: "7001",
+            state: "pending",
+            endpoints: [],
+            replayed: false,
+            recovered: false,
+          };
+        },
+      })
+    );
+    const res = await dispatch({
+      method: "POST",
+      path: "/v1/akash/create",
+      authorization: AUTH,
+      body: JSON.stringify({ ...VALID_CREATE, ...extra }),
+    });
+    return { status: res.status, received };
+  };
+
+  it("absent: the actuator receives NO excludeProviders key (byte-identical to the old wire)", async () => {
+    const { status, received } = await create({});
+    expect(status).toBe(200);
+    expect(received).toHaveLength(1);
+    expect("excludeProviders" in (received[0] ?? {})).toBe(false);
+  });
+
+  it("present: the actuator receives exactly the list", async () => {
+    const { status, received } = await create({ excludeProviders: [BLUE] });
+    expect(status).toBe(200);
+    expect(received[0]?.excludeProviders).toEqual([BLUE]);
+  });
+
+  it("invalid (not an akash1 address, too many, wrong type) is a 400 and nothing reaches the actuator", async () => {
+    for (const bad of [
+      ["not-an-address"],
+      [BLUE.toUpperCase()],
+      Array.from(
+        { length: 17 },
+        (_, i) => `akash1${String(i).padStart(38, "q")}`
+      ),
+      "akash1",
+    ]) {
+      const { status, received } = await create({ excludeProviders: bad });
+      expect(status).toBe(400);
+      expect(received).toHaveLength(0);
+    }
+  });
+});
+
+describe("akash-tx spec.databaseBinding (bug.5670)", () => {
+  const send = async (
+    route: "create" | "update",
+    spec: Record<string, unknown>
+  ): Promise<{ status: number; received: Record<string, unknown>[] }> => {
+    const received: Record<string, unknown>[] = [];
+    const dispatch = dispatcherFor(
+      stubActuator({
+        create: async (input) => {
+          received.push(input.spec as unknown as Record<string, unknown>);
+          return {
+            externalName: "7001",
+            state: "pending",
+            endpoints: [],
+            replayed: false,
+            recovered: false,
+          };
+        },
+        update: async (input) => {
+          received.push(input.spec as unknown as Record<string, unknown>);
+          return { externalName: "7001", state: "active", endpoints: [] };
+        },
+      })
+    );
+    const res = await dispatch({
+      method: "POST",
+      path: `/v1/akash/${route}`,
+      authorization: AUTH,
+      body: JSON.stringify({
+        ...VALID_CREATE,
+        ...(route === "update" ? { externalName: "7001" } : {}),
+        spec: { ...VALID_CREATE.spec, ...spec },
+      }),
+    });
+    return { status: res.status, received };
+  };
+
+  it.each([
+    "create",
+    "update",
+  ] as const)("%s: the field survives toSpec when present", async (route) => {
+    const { status, received } = await send(route, { databaseBinding: "none" });
+    expect(status).toBe(200);
+    expect(received[0]?.databaseBinding).toBe("none");
+  });
+
+  it.each([
+    "create",
+    "update",
+  ] as const)("%s: absent stays absent, so the actuator judges the release as the binder", async (route) => {
+    const { status, received } = await send(route, {});
+    expect(status).toBe(200);
+    expect("databaseBinding" in (received[0] ?? {})).toBe(false);
+  });
+
+  it("any value but none is a 400 and nothing reaches the actuator", async () => {
+    for (const bad of ["bound", "NONE", "", true, null, ["none"]]) {
+      const { status, received } = await send("create", {
+        databaseBinding: bad,
+      });
+      expect(status).toBe(400);
+      expect(received).toHaveLength(0);
+    }
+  });
+});
+
+describe("akash-tx create allowProviders (task.5405)", () => {
+  const A = "akash1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
+  const create = async (
+    extra: Record<string, unknown>
+  ): Promise<{ status: number; received: Record<string, unknown>[] }> => {
+    const received: Record<string, unknown>[] = [];
+    const dispatch = dispatcherFor(
+      stubActuator({
+        create: async (input) => {
+          received.push(input as unknown as Record<string, unknown>);
+          return {
+            externalName: "7001",
+            state: "pending",
+            endpoints: [],
+            replayed: false,
+            recovered: false,
+          };
+        },
+      })
+    );
+    const res = await dispatch({
+      method: "POST",
+      path: "/v1/akash/create",
+      authorization: AUTH,
+      body: JSON.stringify({ ...VALID_CREATE, ...extra }),
+    });
+    return { status: res.status, received };
+  };
+
+  it("absent: the actuator receives NO allowProviders key (byte-identical to the old wire)", async () => {
+    const { status, received } = await create({});
+    expect(status).toBe(200);
+    expect("allowProviders" in (received[0] ?? {})).toBe(false);
+  });
+
+  it("present: the actuator receives exactly the list", async () => {
+    const { status, received } = await create({ allowProviders: [A] });
+    expect(status).toBe(200);
+    expect(received[0]?.allowProviders).toEqual([A]);
+  });
+
+  it("invalid (empty list, not an akash1 address, more than 16, wrong type) is a 400 and nothing reaches the actuator", async () => {
+    for (const bad of [
+      [],
+      ["not-an-address"],
+      [A.toUpperCase()],
+      Array.from(
+        { length: 17 },
+        (_, i) => `akash1${String(i).padStart(38, "q")}`
+      ),
+      "akash1",
+    ]) {
+      const { status, received } = await create({ allowProviders: bad });
+      expect(status).toBe(400);
+      expect(received).toHaveLength(0);
+    }
+  });
+});
+
 describe("akash-tx dispatcher", () => {
   it("prepares a diagnostic from authenticated references without allocating or accepting credentials", async () => {
     const received: unknown[] = [];
