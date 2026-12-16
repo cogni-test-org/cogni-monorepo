@@ -8,7 +8,7 @@ resources:
 images:
   - name: ghcr.io/cogni-dao/cogni-template
     newName: ghcr.io/cogni-dao/cogni-template
-    digest: "sha256:6ec9a1dd71b54a93d240acb81434e163085056dd6bcc2a1945652414536b9e5f"
+    digest: "sha256:5e9e3efdb513c9fbb441ea17abbb431b6ae3e41b9e4f40e709bd9def03770dda"
 patches:
   - target:
       kind: ConfigMap
@@ -19,10 +19,10 @@ patches:
         value: "cogni-candidate-a"
       - op: replace
         path: /data/IMAGE_DIGEST
-        value: "sha256:6ec9a1dd71b54a93d240acb81434e163085056dd6bcc2a1945652414536b9e5f"
+        value: "sha256:5e9e3efdb513c9fbb441ea17abbb431b6ae3e41b9e4f40e709bd9def03770dda"
       - op: add
         path: /data/GIT_SHA
-        value: "d32accbe5a937343cd883ab54e9db435872a86ee"
+        value: "5a1cde09020d93a74724bb28cc341ae32837b5a1"
   # bug.0295: VM discovery via DNS (cogni-candidate-a.vm.cognidao.org).
   # Convert base headless Services → ExternalName; delete EndpointSlices.
   - target: {kind: Service, name: temporal}
