@@ -7,10 +7,33 @@
  * Scope: Zod schemas, parseRepoSpec() function, typed accessor functions. Does not perform I/O, caching, or side effects.
  * Invariants: REPO_SPEC_AUTHORITY — single canonical parser for Node and Operator code. NO_CROSS_IMPORTS — no src/ or services/ imports.
  * Side-effects: none
- * Links: .cogni/repo-spec.yaml, docs/spec/node-operator-contract.md
+ * Links: .cogni/repo-spec.yaml, https://node-template.cognidao.org/knowledge/node-sovereignty-contract
  * @public
  */
 
+export {
+  catalogSecretKeysFor,
+  NODE_SECRETS_CATALOG_PATH,
+  type NodeSecretsCatalogEntry,
+  parseNodeSecretsCatalog,
+  type SecretCapability,
+  SecretCapabilitySchema,
+  SecretEnvironmentSchema,
+  type SecretGenerate,
+  SecretGenerateSchema,
+  type SecretSyncTarget,
+  SecretSyncTargetSchema,
+  type SecretsCatalogEntry,
+  SecretsCatalogEntrySchema,
+  SecretsCatalogError,
+  SecretsCatalogFileSchema,
+  type SecretsCatalogIssue,
+  type SecretsCatalogIssueCode,
+  type SecretTier,
+  SecretTierSchema,
+  type SecretTransform,
+  SecretTransformSchema,
+} from "@cogni/node-declarations";
 export {
   type DaoConfig,
   type DaoTokenDistributionConfig,
@@ -24,6 +47,7 @@ export {
   extractKnowledgeConfig,
   extractLedgerApprovers,
   extractLedgerConfig,
+  extractMergeGatePolicy,
   extractNodeBrandColor,
   extractNodeBrandIcon,
   extractNodeHook,
@@ -49,6 +73,7 @@ export {
   type KnowledgeConfig,
   type LedgerConfig,
   type LedgerPoolConfig,
+  type MergeGatePolicy,
   type NodeScheduleConfig,
   type NodeServiceConfig,
   type OwningNode,
@@ -74,15 +99,17 @@ export {
   resolveNodeArtifactBundleForEnvironment,
 } from "./artifact-bundle.js";
 export {
-  hasDeploymentActivationSpec,
-  renderDeploymentActivationSpec,
-} from "./deployment-activation.js";
+  buildNodeBundleTagRef,
+  NODE_BUNDLE_ARTIFACT_TYPE,
+  NODE_BUNDLE_PAYLOAD_FILE,
+  NODE_BUNDLE_PAYLOAD_MEDIA_TYPE,
+  verifyNodeBundleManifest,
+} from "./artifact-bundle-oci.js";
 export {
   COGNI_NODE_APP_V1_DEPLOYMENT,
   COGNI_NODE_APP_V1_REQUIRED_SECRET_KEYS,
   COGNI_WORKFLOW_WORKER_V1_REQUIRED_SECRET_KEYS,
   LEGACY_DEFAULT_NODE_DEPLOYMENT,
-  missingRuntimeProfileSecretKeys,
   renderNodeDeploymentYaml,
   resolveRuntimeProfileSecretRefs,
 } from "./node-app-deployment.js";
@@ -115,6 +142,9 @@ export {
   type KnowledgeSpec,
   knowledgeRemoteSpecSchema,
   knowledgeSpecSchema,
+  MAX_WORKLOAD_ALIAS_HOSTS,
+  type MergeGateSpec,
+  mergeGateSpecSchema,
   type NodeDeploymentSpec,
   type NodeRegistryEntry,
   type NodeScheduleSpec,
@@ -122,8 +152,8 @@ export {
   type NodeServiceArtifactSpec,
   type NodeServiceResourcesSpec,
   type NodeServiceRuntimeProfileSpec,
-  type NodeServiceSecretRefSpec,
   type NodeServiceSpec,
+  type NodeWorkloadSpec,
   nodeDeploymentSchema,
   nodeRegistryEntrySchema,
   nodeScheduleSchema,
@@ -131,12 +161,14 @@ export {
   nodeServiceArtifactSchema,
   nodeServiceResourcesSchema,
   nodeServiceRuntimeProfileSchema,
-  nodeServiceSecretRefSchema,
   nodeServiceSpecSchema,
+  nodeWorkloadExposeSchema,
+  nodeWorkloadSpecSchema,
   type OperatorWalletSpec,
   operatorWalletSpecSchema,
   type PoolConfigSpec,
   poolConfigSpecSchema,
+  RETIRED_SECRET_REFS_MESSAGE,
   type RepoSpec,
   type ReviewConfig as ReviewConfigSpec,
   type Rule,
@@ -153,3 +185,30 @@ export {
   type ThresholdCriterion,
   thresholdCriterionSchema,
 } from "./schema.js";
+export { SCORE_V1B1_SOURCE } from "./vendor/score-v1b1.schema.js";
+export {
+  checkWorkloadDirectoryEntries,
+  DATA_BEARING_DEPENDENCY_TYPES,
+  EXCLUSIVE_OWNED_KEYS,
+  type LowerWorkloadOptions,
+  lowerWorkloadManifest,
+  lowerWorkloadManifests,
+  MAX_WORKLOAD_MANIFEST_BYTES,
+  MAX_WORKLOAD_MANIFESTS,
+  PLACEMENT_ENVS,
+  type PlacementEnv,
+  POSTGRES_DEDICATED_PROFILE_V1,
+  parseWorkloadManifest,
+  placementCountriesOf,
+  resolvePlacementCountries,
+  type ScoreWorkload,
+  WORKLOAD_MANIFEST_DIR,
+  WORKLOAD_MANIFEST_SUFFIX,
+  WORKLOAD_NAME_RE,
+  type WorkloadDirectoryEntry,
+  WorkloadManifestError,
+  type WorkloadManifestFile,
+  type WorkloadManifestIssue,
+  type WorkloadManifestIssueCode,
+  type WorkloadPlacementCountries,
+} from "./workload-manifest.js";

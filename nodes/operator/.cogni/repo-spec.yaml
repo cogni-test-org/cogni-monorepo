@@ -82,7 +82,15 @@ payments_in:
 # (OpenRouter, Cherry) via manual USDC crypto checkout. The operator wallet funds
 # this one pinned address via withdrawToSteward; a human completes each checkout.
 # MVP: reuse the existing governance approver/admin wallet (0x0700…c949).
-# See docs/design/node-steward-wallet.md.
+# See https://node-template.cognidao.org/knowledge/steward-wallet-design.
 payments_out:
   steward_wallet:
     address: "0x070075F1389Ae1182aBac722B36CA12285d0c949"
+
+# Work-item & artifact merge-gate policy read from `main` by POST /api/v1/vcs/merge.
+# The operator catalog (`infra/catalog/operator.yaml`) declares `path_prefix: nodes/operator/`,
+# so `deriveCatalogRepoSpecPath` resolves this file as `nodes/operator/.cogni/repo-spec.yaml`.
+merge_gate:
+  mode: strict
+  require_candidate_release: true
+  allow_owner_waiver: true
