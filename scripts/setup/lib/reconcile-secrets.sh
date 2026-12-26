@@ -24,7 +24,7 @@
 #   PRIMARY_NODE_DB, APP_DB_USER, APP_DB_SERVICE_USER, DOMAIN,
 #   POSTGRES_ROOT_PASSWORD, optional DOLTGRES_PASSWORD
 # Caller's seed loop iterates the arrays exported here:
-#   NODE_TEMPLATE_KEYS, SCHEDULER_WORKER_KEYS
+#   SCHEDULER_WORKER_KEYS
 
 # ── Per-service key arrays — single source for both reconcile + seed ──────────
 # Note: operator-passthrough keys (OPENROUTER_API_KEY, POSTHOG_*, EVM_RPC_URL,
@@ -34,51 +34,11 @@
 # re-dispatch is bootstrap-only and will NOT propagate a value change for
 # these keys past first provision.
 #
-# NODE_BASELINE_KEYS = the universe of app keys a node MAY consume. The
-# per-node fan-out (seed_node_app_secrets) gates each key against the node's
-# capabilities via infra/secrets-catalog.yaml (CATALOG_IS_SSOT): a `service:`-
-# pinned A2 key (POLY_WALLET_AEAD_*, POLYGON_RPC_URL → poly) is dropped from
-# nodes that don't own it. Drift between this list and the catalog's
-# node-baseline set is guarded by scripts/ci/tests/secrets-fanout.test.sh.
-declare -ga NODE_BASELINE_KEYS=(
-  AUTH_SECRET LITELLM_MASTER_KEY
-  SCHEDULER_API_TOKEN BILLING_INGEST_TOKEN
-  INTERNAL_OPS_TOKEN METRICS_TOKEN GH_WEBHOOK_SECRET
-  IDENTITY_ATTESTATION_PRIVATE_KEY
-  CONNECTIONS_ENCRYPTION_KEY POLY_WALLET_AEAD_KEY_HEX
-  POLY_WALLET_AEAD_KEY_ID
-  APP_DB_PASSWORD APP_DB_SERVICE_PASSWORD
-  DATABASE_URL DATABASE_SERVICE_URL DATABASE_SSL_CA_CERT
-  DOLTGRES_PASSWORD DOLTGRES_URL
-  POSTHOG_API_KEY POSTHOG_HOST OPENROUTER_API_KEY
-  EVM_RPC_URL POLYGON_RPC_URL
-  DOMAIN APP_BASE_URL NEXTAUTH_URL
-  # bug.5240 — lease-log pump push credential (catalog service: operator, so the
-  # generic service gate below fans these to the operator bank ONLY). Values
-  # pass through the human/env branch; secret-materialize maps a CI-held
-  # bootstrap fallback (GRAFANA_CLOUD_LOKI_*) into them, create-if-absent.
-  LOKI_LEASE_PUSH_URL LOKI_LEASE_PUSH_USER LOKI_LEASE_PUSH_TOKEN
-  # External integrations (source: human, gate-by-presence). _node_gets_key
-  # gates each against the catalog: _shared/llm/web reach every node; PRIVY_*
-  # (appliesTo: payments) + PRIVY_USER_WALLETS_* (service: poly) drop from
-  # non-poly nodes. GH_REVIEW_APP_* lives here for the node-app pods (operator
-  # owns the GitHub App auth). Per bug.5000 it is NO LONGER in
-  # SCHEDULER_WORKER_KEYS — the worker HTTP-delegates review GitHub I/O to the
-  # operator and holds no GitHub credential.
-  DOLTHUB_OWNER DOLT_CREDS_JWK DOLT_CREDS_KEYID DOLTHUB_API_TOKEN
-  TAVILY_API_KEY
-  LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY LANGFUSE_BASE_URL
-  GH_OAUTH_CLIENT_ID GH_OAUTH_CLIENT_SECRET
-  DISCORD_OAUTH_CLIENT_ID DISCORD_OAUTH_CLIENT_SECRET
-  GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET
-  DISCORD_BOT_TOKEN
-  GH_REVIEW_APP_ID GH_REVIEW_APP_PRIVATE_KEY_BASE64
-  PRIVY_APP_ID PRIVY_APP_SECRET PRIVY_SIGNING_KEY
-  PRIVY_USER_WALLETS_APP_ID PRIVY_USER_WALLETS_APP_SECRET PRIVY_USER_WALLETS_SIGNING_KEY
-)
-# Back-compat alias — reconcile_secrets_on_rerun reconciles the primary node's
-# OpenBao SSoT into .env for the runtime/.env (Compose) write.
-declare -ga NODE_TEMPLATE_KEYS=("${NODE_BASELINE_KEYS[@]}")
+# Node-bucket key names are NOT listed here: node_baseline_keys (below) asks the
+# typed catalog emitter (scripts/lib/print-pod-keys.ts --node-bucket), so a new
+# secret is one catalog entry and zero shell edits (task.5540, CD9). The per-node
+# fan-out (seed_node_app_secrets) still gates each key against the node's
+# capabilities via _node_gets_key (CATALOG_IS_SSOT).
 # GH_WEBHOOK_SECRET is NOT a worker key (bug.5012): the worker holds no GitHub
 # credential (bug.5000), and a second copy here let the flat-.env reconcile
 # below overwrite the operator's single-App-plane value by ordering.
@@ -94,7 +54,7 @@ declare -ga SCHEDULER_WORKER_KEYS=(
 # their own `<service>` instead. Membership is a SECURITY BOUNDARY: a new name here
 # needs a dedicated ExternalSecret and a least-privilege pod projection.
 #
-# These are NOT nodes: no node DNS, no node DB, no NODE_BASELINE_KEYS fan-out.
+# These are NOT nodes: no node DNS, no node DB, no node-bucket fan-out.
 # Drift against the TS constant is asserted by tests/ci-invariants/akash-tx-actuator-runtime.spec.ts.
 # shellcheck disable=SC2034  # consumed by the sourcing script (scripts/ci/secret-materialize.sh)
 declare -ga PLATFORM_SERVICES=(
@@ -110,18 +70,18 @@ declare -ga COMPOSE_ONLY_KEYS=(
   APP_DB_READONLY_PASSWORD
   TEMPORAL_DB_PASSWORD
 )
-# APP_DB_PASSWORD / APP_DB_SERVICE_PASSWORD / DOLTGRES_PASSWORD moved to
-# NODE_BASELINE_KEYS (materialized to cogni/<env>/<node>) — each precedes its DSN
+# APP_DB_PASSWORD / APP_DB_SERVICE_PASSWORD / DOLTGRES_PASSWORD are in the node
+# bucket (NODE_COMPOSED_KEYS, materialized to cogni/<env>/<node>) — each precedes its DSN
 # so the composition reads the OpenBao value. APP_DB_* are per-node source:agent;
 # DOLTGRES_PASSWORD is the env-level Doltgres superuser, derived from
 # POSTGRES_ROOT_PASSWORD (salt doltgres-root) and written per-node so DOLTGRES_URL
 # is OpenBao-sole-source (Invariant 15) — the pod connects as that superuser
-# because Doltgres 0.56.3 RBAC is table-DML-only (databases.md §5.2). The same
+# because Doltgres 0.56.3 RBAC is table-DML-only (https://node-template.cognidao.org/knowledge/database-migration-contract §5.2). The same
 # value lands in every node path; provisioners read it set-once. APP_DB_READONLY_PASSWORD
 # stays Compose-only (env-level Grafana role, not pod-facing).
 
 # ── Catalog-gated per-node fan-out (task.5094) ────────────────────────────────
-# The OpenBao seed fans NODE_BASELINE_KEYS to every type:node, gating + valuing
+# The OpenBao seed fans the node-bucket keys to every type:node, gating + valuing
 # each key from infra/secrets-catalog.yaml. Distinct-per-node secrets get a
 # fresh value per node (isolation); derived/DB values bind the node's FQDN/DB;
 # shared + human values pass through identically. openssl generators mirror
@@ -238,8 +198,8 @@ _resolve_node_value() {
 # Unpinning a lane therefore moves both at once, which is the only safe pairing.
 #
 # POSTGRES ONLY. `_doltgres_db_suffix` below is the deliberate exception: the Doltgres DSN
-# still dials ${VM_IP}, so its NAME must keep keying on the control env, or an unpin would
-# point a lane at the CONTROL env's live `knowledge_<node>`.
+# keeps the `knowledge_<node>_<lane>` name on the lane VM, so it never collides with that
+# VM's own env's `knowledge_<node>`.
 _lane_db_suffix() {
   local node="${1:-}" lane="${DEPLOY_ENV:-}" control="${SECRETS_CONTROL_ENV:-${DEPLOY_ENV:-}}"
   if [ -n "$node" ] && [ -n "$lane" ] && command -v lane_db_vm_env >/dev/null 2>&1; then
@@ -252,21 +212,15 @@ _lane_db_suffix() {
   printf '_%s' "${lane//-/_}"
 }
 
-# THE DOLTGRES SUFFIX STAYS ON THE CONTROL ENV — bug.5299's scope line, in code.
+# THE DOLTGRES NAME KEEPS THE CONTROL-ENV SUFFIX (story.5098).
 #
-# This is `_lane_db_suffix`'s pre-resolver body, kept as its own function on purpose rather
-# than shared. Postgres residency moves with `lane_db_vm_env`; DOLTGRES RESIDENCY DOES NOT
-# MOVE AT ALL in bug.5299 (its superuser is immutable — Doltgres 0.56.3 RBAC is table-DML
-# only, databases.md §5.2 — so a lane's DSN would embed the wrong env's unrotatable
-# credential, which needs its own decision). `DOLTGRES_URL` therefore keeps dialing
-# ${VM_IP}, the control VM's own Doltgres.
-#
-# IF THE TWO SHARED ONE SUFFIX, DELETING A PIN WOULD BE DESTRUCTIVE ON THE DOLTGRES PLANE:
-# the suffix would collapse while the host stayed ${VM_IP}, pointing the lane at the CONTROL
-# env's LIVE `knowledge_<node>` — bug.5207's exact shape, on the plane this item is not
-# moving. Identical output to `_lane_db_suffix` for every pair today (every misresident pair
-# is pinned), so this split is inert; it only diverges at the moment a pin is deleted, which
-# is precisely when it must.
+# This is `_lane_db_suffix`'s pre-resolver body, kept as its own function on purpose. The
+# Doltgres HOST is the lane's own VM (`${pg_host}`, the same host as Postgres) and its
+# superuser is the lane's own (`_lane_doltgres_superuser`). Only the NAME keeps the
+# control-env suffix: a foreign-custodied lane uses `knowledge_<node>_<lane>`, because the
+# lane VM's Doltgres can also hold its own env's unsuffixed `knowledge_<node>` (candidate-a's
+# serves the test fleet), and the suffix keeps the two apart. reconcile-node-substrate.sh
+# creates that exact name on the lane VM; `lane_doltgres_assert_agreement` proves it.
 _doltgres_db_suffix() {
   local lane="${DEPLOY_ENV:-}" control="${SECRETS_CONTROL_ENV:-${DEPLOY_ENV:-}}"
   if command -v lane_db_suffix >/dev/null 2>&1; then
@@ -274,6 +228,32 @@ _doltgres_db_suffix() {
   fi
   [ -n "$lane" ] && [ "$control" != "$lane" ] || return 0
   printf '_%s' "${lane//-/_}"
+}
+
+# THE LANE'S OWN DOLTGRES SUPERUSER (story.5098).
+#
+# A node's DOLTGRES_URL dials its lane's own Doltgres (the `${pg_host}` its Postgres DSNs
+# carry), so it must embed THAT server's superuser. The carrier is the one bug.5299 uses for
+# the lane's Postgres credentials: the writing vault holds the lane's bank at `cogni/<lane>/…`,
+# so the superuser is read from `cogni/<lane>/operator/DOLTGRES_PASSWORD` (authority
+# `lane-owner`; the ssh variant of bao_get_field already reads `cogni/${DEPLOY_ENV}/…`).
+# It used to read `cogni/<control>/operator` — production's superuser for every
+# production-custodied candidate-a/preview lane. That broke database-expert axiom 1:
+# nonproduction never gains production credentials.
+#
+# FAIL CLOSED. When the writer's vault is foreign (SECRETS_CONTROL_ENV != DEPLOY_ENV) and the
+# lane superuser is absent, refuse: never fall back to the writer's superuser, and never to
+# `derive_secret`, whose input is the writer env's POSTGRES_ROOT_PASSWORD. The genesis
+# derive stays ONLY for a local writer (the env seeding its own first operator).
+_lane_doltgres_superuser() {
+  local lane="${DEPLOY_ENV:-}" writer="${SECRETS_CONTROL_ENV:-${DEPLOY_ENV:-}}" pw
+  pw="$(bao_get_field operator DOLTGRES_PASSWORD lane-owner)"
+  if [[ -n "$pw" ]]; then printf '%s' "$pw"; return 0; fi
+  if [[ -z "$lane" || "$writer" != "$lane" ]]; then
+    echo "::error::Doltgres superuser for lane '${lane}' is absent at cogni/${lane}/operator/DOLTGRES_PASSWORD in ${writer}'s vault — refusing to compose a node Doltgres credential from ${writer}'s superuser (story.5098). Seed the lane's own superuser into that path first." >&2
+    return 1
+  fi
+  derive_secret doltgres-root
 }
 
 # THE HOST A POSTGRES DSN CARRIES (bug.5299 B1, call site 1).
@@ -291,7 +271,7 @@ _doltgres_db_suffix() {
 # byte-identically to the pre-resolver code. The fail-loud guard belongs where a FOREIGN
 # host could be invented, which is inside `lane_db_dsn_host`, not here.
 #
-# DOLTGRES_URL below keeps `${VM_IP}` — see `_doltgres_db_suffix`.
+# DOLTGRES_URL uses the same lane host (story.5098) — see `_lane_doltgres_superuser`.
 _compose_node_value() {
   local node="$1" k="$2" kind source shared service db sfx dg_sfx pg_host
   if declare -F cell_placement_composed_value >/dev/null && cell_placement_composed_value "$node" "$k"; then return 0; fi
@@ -338,23 +318,21 @@ _compose_node_value() {
       # fresh env) — deterministic so a not-yet-seeded peer composes the same value.
       # It is NOT the source of truth: post-init the field is stored + reconciled to the
       # live volume via `pnpm secrets:set <env> operator DOLTGRES_PASSWORD` (immutable
-      # superuser, Doltgres 0.56.3 can't ALTER it — databases.md §5.2), never re-derived.
-      local _dg; _dg="$(bao_get_field operator DOLTGRES_PASSWORD)"
-      [[ -n "$_dg" ]] && { printf '%s' "$_dg"; return 0; }
-      derive_secret doltgres-root; return 0 ;;
+      # superuser, Doltgres 0.56.3 can't ALTER it — https://node-template.cognidao.org/knowledge/database-migration-contract §5.2), never re-derived.
+      # The superuser is the LANE's own (story.5098) — see `_lane_doltgres_superuser`.
+      _lane_doltgres_superuser; return $? ;;
     DOLTGRES_URL)
       # Per-node knowledge_<node> DB, reached as the shared `postgres` superuser
-      # (Doltgres 0.56.3 RBAC is table-DML-only — databases.md §5.2). Embed the
+      # (Doltgres 0.56.3 RBAC is table-DML-only — https://node-template.cognidao.org/knowledge/database-migration-contract §5.2). Embed the LANE's
       # operator-canonical superuser SSOT — never the per-node value (which can lag a
-      # volume restore). Same resolution as the DOLTGRES_PASSWORD branch (operator
-      # SSOT, else genesis derive) so the URL never embeds an empty password before
-      # operator is seeded. Composed, never derived inline, never from .env.
-      local _dgu; _dgu="$(bao_get_field operator DOLTGRES_PASSWORD)"
-      [[ -n "$_dgu" ]] || _dgu="$(derive_secret doltgres-root)"
-      # ${VM_IP} + ${dg_sfx}, NOT ${pg_host}/${sfx}: Doltgres residency is out of scope
-      # for bug.5299 and must not move when a Postgres pin is deleted.
+      # volume restore), and never the writing vault's own env's superuser. Same
+      # resolution as the DOLTGRES_PASSWORD branch. Composed, never from .env.
+      local _dgu; _dgu="$(_lane_doltgres_superuser)" || return 1
+      # ${pg_host}: the lane's own VM, the SAME host its Postgres DSNs carry (story.5098).
+      # Every env is composed the same way; nonproduction never dials production's Doltgres.
+      # ${dg_sfx} keeps the knowledge_<node>_<lane> name a foreign-custodied lane was born with.
       printf 'postgresql://postgres:%s@%s:5435/knowledge_%s%s?sslmode=disable' \
-        "$_dgu" "${VM_IP}" "${node//-/_}" "${dg_sfx}"; return 0 ;;
+        "$_dgu" "${pg_host}" "${node//-/_}" "${dg_sfx}"; return 0 ;;
   esac
   kind=$(_cat_field "$k" '.generate.kind')
   source=$(_cat_field "$k" '.source')
@@ -375,11 +353,28 @@ _compose_node_value() {
   printf '%s' "${!k:-}"  # passthrough: _shared / shared:true / human value
 }
 
-# Fan NODE_BASELINE_KEYS to one node's OpenBao path with per-node values.
+# Key names written to one node's bucket, one per line, from the typed catalog
+# emitter (password inputs precede their DSNs). Fails closed: no list, no writes.
+node_baseline_keys() {
+  local out n
+  out="$(pnpm --dir "$REPO_ROOT" exec tsx "$REPO_ROOT/scripts/lib/print-pod-keys.ts" \
+    --node-bucket --node "$1" --repo-root "${APP_SOURCE_DIR:-$REPO_ROOT}")" \
+    || { echo "node_baseline_keys: catalog emitter failed for node '$1'" >&2; return 1; }
+  # Sentinel: a catalog-derived bucket is dozens of names; a short list means a bad read.
+  n=$(printf '%s\n' "$out" | grep -c .) || true
+  if [[ "$n" -lt 20 ]]; then
+    echo "node_baseline_keys: implausibly short key list (${n}) for node '$1'" >&2
+    return 1
+  fi
+  printf '%s\n' "$out"
+}
+
+# Fan the node-bucket keys to one node's OpenBao path with per-node values.
 # Caller provides seed_kv (provision-env-vm.sh) + globals DOMAIN/VM_IP/APP_DB_*.
 seed_node_app_secrets() {
-  local node="$1" k v n=0
-  for k in "${NODE_BASELINE_KEYS[@]}"; do
+  local node="$1" k v n=0 keys
+  keys="$(node_baseline_keys "$node")" || return 1
+  for k in $keys; do
     _node_gets_key "$node" "$k" || continue
     v=$(_resolve_node_value "$node" "$k")
     [[ -z "$v" ]] && continue
@@ -458,7 +453,10 @@ _reconcile_from_compose_vm() {
 # are set. Idempotent: fresh provisions no-op cleanly.
 reconcile_secrets_on_rerun() {
   log_info "Reconciling .env.${DEPLOY_ENV} with OpenBao + VM truth (re-run idempotency, bug.5081)..."
-  _reconcile_from_openbao node-template     "${NODE_TEMPLATE_KEYS[@]}"
+  local keys
+  keys="$(node_baseline_keys node-template)" || return 1
+  # shellcheck disable=SC2086  # key names are whitespace-free identifiers
+  _reconcile_from_openbao node-template     $keys
   _reconcile_from_openbao scheduler-worker  "${SCHEDULER_WORKER_KEYS[@]}"
   _reconcile_from_compose_vm
 }
