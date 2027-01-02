@@ -4,7 +4,8 @@
 /**
  * Module: `@features/compute/akash-tx/akash-tx-http`
  * Purpose: The private ClusterIP surface of the Akash transaction actuator — four typed
- *   logical operations Crossplane's provider-http calls, plus liveness. Pure dispatch over
+ *   logical operations (the node-deploy sequencer's `ActuatorPayer` calls create/observe/delete),
+ *   plus liveness. Pure dispatch over
  *   the actuator; it adds no policy of its own (task.5095).
  * Scope: Request validation, bearer authentication, and stable code→status mapping. Does NOT
  *   retry, queue, schedule, or hold state. The node:http server factory here is a binding
@@ -87,6 +88,9 @@ const STATUS_BY_CODE: Readonly<Record<AkashTxErrorCode, number>> = {
   // receipt is already settled, so the very next call with the SAME key takes a clean slot.
   // The Composition treats 409 as retryable (`Progressing`), which is exactly right here.
   allocation_rolled_back: 409,
+  // Conflict, retryable (bug.5685): the account is empty, the same for every node; the very same key
+  // retries unchanged once it is topped up. Its receipt is already settled and nothing was opened.
+  account_unfunded: 409,
   provider_rejected: 422,
   // 409: the desired placement and the live lease disagree. Retrying this UPDATE can never
   // succeed — Akash will not move a lease in place — so the caller must CREATE at a bumped
@@ -177,6 +181,10 @@ function toSpec(parsed: AkashTxCreateInput["spec"]): ProvisionSpec {
           },
         }
       : {}),
+    // bug.5670: the cell guard reads this. Absent stays absent: it means "judge as the binder".
+    ...(parsed.databaseBinding
+      ? { databaseBinding: parsed.databaseBinding }
+      : {}),
   };
 }
 
@@ -224,6 +232,8 @@ function errorResponse(error: AkashTxError): AkashTxHttpResponse {
       code: error.code,
       message: error.message,
       ...(error.ownerCogniKey ? { ownerCogniKey: error.ownerCogniKey } : {}),
+      // bug.5569: sent only on positive proof; absent stays byte-identical to the old wire.
+      ...(error.nothingBilling ? { nothingBilling: true } : {}),
     },
   };
 }
@@ -306,6 +316,20 @@ export function createAkashTxDispatcher(
         }
         case "/v1/akash/create-database-cell": {
           const input = AkashTxCreateDatabaseCellInputSchema.parse(payload);
+          if (input.recovery) {
+            if (!deps.actuator.createDatabaseCellRecovery)
+              throw new AkashTxError(
+                "ledger_unavailable",
+                "retained recovery allocation unavailable"
+              );
+            return {
+              status: 200,
+              body: await deps.actuator.createDatabaseCellRecovery({
+                ...input,
+                recovery: input.recovery,
+              }),
+            };
+          }
           if (!deps.databaseCellSpec) {
             throw new AkashTxError(
               "ledger_unavailable",
@@ -469,6 +493,12 @@ export function createAkashTxDispatcher(
               environment: input.environment,
               identity: input.identity,
               spec: toSpec(input.spec),
+              ...(input.excludeProviders
+                ? { excludeProviders: input.excludeProviders }
+                : {}),
+              ...(input.allowProviders
+                ? { allowProviders: input.allowProviders }
+                : {}),
             }),
           };
         }
@@ -521,6 +551,7 @@ export function createAkashTxDispatcher(
             ...(error.ownerCogniKey
               ? { ownerCogniKey: error.ownerCogniKey }
               : {}),
+            ...(error.nothingBilling ? { nothingBilling: true } : {}),
           },
           "akash_tx_http_op_failed"
         );

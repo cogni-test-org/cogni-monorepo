@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 
 import { describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
+import { PayerError } from "@/ports";
+import { ActuatorPayer } from "../node-deploy/actuator-payer.adapter";
 import {
   AKASH_OVERCLOCK_AUDITOR,
   AkashComputeAdapter,
@@ -278,6 +280,68 @@ describe("AkashComputeAdapter.status", () => {
     ]);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(fetchImpl.mock.calls[0]?.[1]?.method).toBe("GET");
+  });
+});
+
+describe("AkashComputeAdapter.leaseLogDescriptor (task.5490)", () => {
+  const activeLease = (services: Record<string, unknown>) => ({
+    id: { provider: "akash1provider", gseq: 1, oseq: 1 },
+    state: "active",
+    status: { services },
+  });
+  /** Serves one deployment detail per call from `details`, and a fixed provider host. */
+  function descriptorFetch(details: unknown[]) {
+    let deploymentGets = 0;
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).includes("/v1/providers/"))
+        return jsonResponse({
+          data: { hostUri: "https://provider.example.com:8443" },
+        });
+      const detail = details[Math.min(deploymentGets, details.length - 1)];
+      deploymentGets += 1;
+      return jsonResponse({ data: detail });
+    });
+    return { fetchImpl, deploymentGets: () => deploymentGets };
+  }
+
+  it("never caches an active descriptor that lists no services; it caches once services appear", async () => {
+    const h = descriptorFetch([
+      {
+        deployment: { state: "active" },
+        leases: [activeLease({})],
+      },
+      {
+        deployment: { state: "active" },
+        leases: [activeLease({ app: {} })],
+      },
+    ]);
+    const adapter = makeAdapter(h.fetchImpl);
+
+    const empty = await adapter.leaseLogDescriptor({ leaseId: "7001" });
+    expect(empty).toMatchObject({ state: "active", services: [] });
+    expect(h.deploymentGets()).toBe(1);
+
+    // The next poll re-reads: the empty answer was not cached.
+    const settled = await adapter.leaseLogDescriptor({ leaseId: "7001" });
+    expect(settled).toMatchObject({ state: "active", services: ["app"] });
+    expect(h.deploymentGets()).toBe(2);
+
+    // A descriptor with services IS cached: no third deployment read.
+    await adapter.leaseLogDescriptor({ leaseId: "7001" });
+    expect(h.deploymentGets()).toBe(2);
+  });
+
+  it("still caches a closed lease (terminal: it never gains a log source)", async () => {
+    const h = descriptorFetch([
+      {
+        deployment: { state: "closed" },
+        leases: [{ ...activeLease({}), state: "closed" }],
+      },
+    ]);
+    const adapter = makeAdapter(h.fetchImpl);
+    await adapter.leaseLogDescriptor({ leaseId: "7002" });
+    await adapter.leaseLogDescriptor({ leaseId: "7002" });
+    expect(h.deploymentGets()).toBe(1);
   });
 });
 
@@ -729,6 +793,36 @@ describe("buildAkashSdl", () => {
     ]);
   });
 
+  it("renders primary and declared alias hosts in expose.accept (task.5555)", () => {
+    const service = SPEC.services[0];
+    if (!service) throw new Error("missing fixture service");
+    const rendered = parseYaml(
+      buildAkashSdl(
+        {
+          ...SPEC,
+          services: [
+            {
+              ...service,
+              expose: [
+                {
+                  port: 3000,
+                  as: 80,
+                  global: true,
+                  hosts: ["poly.cognidao.org", "poly-us.cognidao.org"],
+                },
+              ],
+            },
+          ],
+        },
+        { pricingDenom: "uact", pricingAmount: 100 }
+      )
+    );
+    expect(rendered.services.app.expose[0].accept).toEqual([
+      "poly.cognidao.org",
+      "poly-us.cognidao.org",
+    ]);
+  });
+
   it("renders services, profiles, placement pricing, and deployment sections", () => {
     const sdl = buildAkashSdl(SPEC, {
       pricingDenom: "uakt",
@@ -813,6 +907,13 @@ describe("AkashComputeAdapter.sdlHash", () => {
       ],
     };
     expect(adapter.sdlHash(changed)).not.toBe(adapter.sdlHash(SPEC));
+  });
+
+  it("is unchanged by the actuator-wire databaseBinding field (bug.5670): an identical re-PUT is skipped", () => {
+    const adapter = makeAdapter(noopFetch);
+    expect(adapter.sdlHash({ ...SPEC, databaseBinding: "none" })).toBe(
+      adapter.sdlHash(SPEC)
+    );
   });
 });
 
@@ -1122,6 +1223,95 @@ describe("AkashComputeAdapter bid screening", () => {
     expect(h.deletes).toEqual([`${BASE}/v1/deployments/1`]);
   });
 
+  it("native excluded-bidder evidence survives a roster beyond both downstream caps", async () => {
+    const blue = `akash1${"b".repeat(38)}`;
+    const other = `akash1${"c".repeat(38)}`;
+    const filler = Array.from(
+      { length: 90 },
+      (_, i) => `akash1${String(i).padStart(38, "0")}`
+    );
+    const h = harness({
+      providers: [
+        ...filler.map((p) => providerEntry(p, { isAudited: false })),
+        providerEntry(blue),
+      ],
+      bids: (dseq) => [
+        ...filler.map((p) => bidEntry(dseq, p, "100")),
+        bidEntry(dseq, blue, "100"),
+      ],
+    });
+    const nativeError: unknown = await makeAdapter(h.fetchImpl)
+      .allocateAndLease({
+        spec: SPEC,
+        excludedProviders: new Set([blue, other]),
+      })
+      .catch((error: unknown) => error);
+    expect(nativeError).toBeInstanceOf(AkashComputeError);
+    if (!(nativeError instanceof AkashComputeError))
+      throw new Error("missing native refusal");
+    // Real native writer over Console responses, not a fabricated refusal string.
+    expect(nativeError.message).toContain(`[excluded-bidders-v1:["${blue}"]]`);
+    expect(nativeError.message).not.toContain(`"${other}"`);
+    expect(nativeError.message.length).toBeLessThan(2000);
+    expect(h.createBodies).toHaveLength(1);
+    expect(h.leased).toEqual([]);
+    expect(h.deletes).toEqual([`${BASE}/v1/deployments/1`]);
+    const payer = new ActuatorPayer({
+      actuatorUrl: "http://actuator",
+      token: "test-token",
+      fetchImpl: async () =>
+        jsonResponse(
+          { code: "provider_rejected", message: nativeError.message },
+          422
+        ),
+    });
+    const projected: unknown = await payer
+      .create({
+        cogniKey: "native-roster",
+        environment: "preview",
+        identity: {
+          nodeId: "4ff8eac1-4eba-4ed0-931b-b1fe4f64713d",
+          compositeUid: "native-roster",
+          compositeGeneration: 1,
+        },
+        spec: SPEC,
+      })
+      .catch((error: unknown) => error);
+    expect(projected).toBeInstanceOf(PayerError);
+    if (!(projected instanceof PayerError))
+      throw new Error("payer refused no error");
+    expect(projected.message).toContain(`[excluded-bidders-v1:["${blue}"]]`);
+    expect(projected.message.length).toBeLessThanOrEqual(2000);
+  });
+
+  it.each([
+    0, 16, 17,
+  ])("native excluded-bidder summary is complete or explicit overflow: %i", async (count) => {
+    const providers = Array.from(
+      { length: Math.max(count, 1) },
+      (_, i) => `akash1${String(i).padStart(38, "0")}`
+    );
+    const h = harness({
+      providers: providers.map((p) => providerEntry(p, { isAudited: false })),
+      bids: (dseq) => providers.map((p) => bidEntry(dseq, p, "100")),
+    });
+    const error: unknown = await makeAdapter(h.fetchImpl)
+      .allocateAndLease({
+        spec: SPEC,
+        excludedProviders: new Set(providers.slice(0, count)),
+      })
+      .catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(AkashComputeError);
+    if (!(error instanceof AkashComputeError))
+      throw new Error("missing native refusal");
+    expect(error.message).toContain(
+      `[excluded-bidders-v1:${count > 16 ? "overflow" : JSON.stringify(providers.slice(0, count))}]`
+    );
+    expect(error.message.length).toBeLessThan(2000);
+    expect(h.leased).toEqual([]);
+    expect(h.deletes).toHaveLength(1);
+  });
+
   it("excludes a blacklisted provider (3 strikes in outcome history)", async () => {
     const h = harness({
       providers: [providerEntry("akash1struck"), providerEntry("akash1clean")],
@@ -1218,6 +1408,190 @@ describe("AkashComputeAdapter preferredProviders", () => {
   });
 });
 
+describe("AkashComputeAdapter bidSettleMs", () => {
+  const providers = [
+    providerEntry("akash1preferred"),
+    providerEntry("akash1stranger"),
+    providerEntry("akash1pricier"),
+  ];
+
+  it("settles a non-preferred bid after bidSettleMs instead of burning bidTimeoutMs", async () => {
+    let now = 1_000_000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const h = harness({
+        providers,
+        bids: (dseq) => [bidEntry(dseq, "akash1stranger", "100")],
+      });
+      await makeAdapter(h.fetchImpl, {
+        bidTimeoutMs: 60_000,
+        bidSettleMs: 15_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1offline"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(h.leased.map((l) => l.provider)).toEqual(["akash1stranger"]);
+      expect(now - 1_000_000).toBe(15_000);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("picks a cheaper non-preferred bid that arrives inside the settle window", async () => {
+    let now = 1_000_000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const h = harness({
+        providers,
+        bids: (dseq, wave) =>
+          wave < 2
+            ? [bidEntry(dseq, "akash1pricier", "500")]
+            : [
+                bidEntry(dseq, "akash1pricier", "500"),
+                bidEntry(dseq, "akash1stranger", "100"),
+              ],
+      });
+      await makeAdapter(h.fetchImpl, {
+        bidTimeoutMs: 60_000,
+        bidSettleMs: 15_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1offline"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(h.leased.map((l) => l.provider)).toEqual(["akash1stranger"]);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("still takes a preferred bid immediately before bidSettleMs", async () => {
+    let now = 1_000_000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const h = harness({
+        providers,
+        bids: (dseq) => [
+          bidEntry(dseq, "akash1stranger", "100"),
+          bidEntry(dseq, "akash1preferred", "900"),
+        ],
+      });
+      await makeAdapter(h.fetchImpl, {
+        bidTimeoutMs: 60_000,
+        bidSettleMs: 15_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1preferred"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(h.leased.map((l) => l.provider)).toEqual(["akash1preferred"]);
+      expect(now).toBe(1_000_000);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("resets the settle timer if all eligible bids vanish mid-window", async () => {
+    let now = 1_000_000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const h = harness({
+        providers,
+        bids: (dseq, wave) => {
+          if (wave === 0) return [bidEntry(dseq, "akash1pricier", "500")];
+          if (wave === 1) return [];
+          if (wave === 2) return [bidEntry(dseq, "akash1pricier", "500")];
+          return [
+            bidEntry(dseq, "akash1pricier", "500"),
+            bidEntry(dseq, "akash1stranger", "100"),
+          ];
+        },
+      });
+      await makeAdapter(h.fetchImpl, {
+        bidTimeoutMs: 60_000,
+        bidSettleMs: 6_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1offline"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(h.leased.map((l) => l.provider)).toEqual(["akash1stranger"]);
+      // Reset at wave 1 (t=3000), re-armed at wave 2 (t=6000), settled at t=12000.
+      expect(now - 1_000_000).toBe(12_000);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("returns an eligible bid that arrives right at the bidTimeoutMs deadline", async () => {
+    let now = 1_000_000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const h = harness({
+        providers,
+        bids: (dseq, wave) =>
+          wave < 2 ? [] : [bidEntry(dseq, "akash1stranger", "100")],
+      });
+      await makeAdapter(h.fetchImpl, {
+        bidTimeoutMs: 6_000,
+        bidSettleMs: 15_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1offline"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(h.leased.map((l) => l.provider)).toEqual(["akash1stranger"]);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+
+  it("clamps bidSettleMs to [0, bidTimeoutMs]", async () => {
+    let now = 1_000_000;
+    const dateSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const hNeg = harness({
+        providers,
+        bids: (dseq) => [bidEntry(dseq, "akash1stranger", "100")],
+      });
+      await makeAdapter(hNeg.fetchImpl, {
+        bidTimeoutMs: 60_000,
+        bidSettleMs: -5_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1offline"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(now - 1_000_000).toBe(0);
+
+      now = 2_000_000;
+      const hOver = harness({
+        providers,
+        bids: (dseq) => [bidEntry(dseq, "akash1stranger", "100")],
+      });
+      await makeAdapter(hOver.fetchImpl, {
+        bidTimeoutMs: 9_000,
+        bidSettleMs: 50_000,
+        bidPollIntervalMs: 3_000,
+        preferredProviders: ["akash1offline"],
+        sleepImpl: async (ms) => {
+          now += ms;
+        },
+      }).provision({ env: "t", spec: SPEC });
+      expect(now - 2_000_000).toBe(9_000);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  });
+});
+
 describe("AkashComputeAdapter allowedProviders", () => {
   const allowed = "akash16yr3wxt97ae045a06kr3ycde9srcgpg8syjxxm";
   const stranger = "akash1froggy";
@@ -1271,6 +1645,63 @@ describe("AkashComputeAdapter allowedProviders", () => {
     ).rejects.toMatchObject({ code: "NO_ELIGIBLE_BIDS" });
     expect(h.leased).toEqual([]);
     expect(h.deletes).toHaveLength(1);
+  });
+});
+
+describe("AkashComputeAdapter caller allowProviders (task.5405)", () => {
+  const allowed = "akash16yr3wxt97ae045a06kr3ycde9srcgpg8syjxxm";
+  const other = "akash1v0f04wr3tkh9uf43q9eqfd0whpfeu8qevlq99h";
+  const stranger = "akash1froggy";
+  const harnessWith = () =>
+    harness({
+      providers: [
+        providerEntry(allowed),
+        providerEntry(other),
+        providerEntry(stranger),
+      ],
+      bids: (dseq) => [
+        bidEntry(dseq, stranger, "1"),
+        bidEntry(dseq, other, "500"),
+        bidEntry(dseq, allowed, "900"),
+      ],
+    });
+
+  it("with NO operator pin the caller list is the pin: only a listed provider can win", async () => {
+    const h = harnessWith();
+    await makeAdapter(h.fetchImpl, { bidTimeoutMs: 0 }).allocateAndLease({
+      spec: SPEC,
+      allowedProviders: new Set([allowed]),
+    });
+    expect(h.leased).toEqual([{ dseq: "1", provider: allowed }]);
+  });
+
+  it("with an operator pin the caller list only NARROWS: a caller-listed provider outside the pin never wins", async () => {
+    const h = harnessWith();
+    await makeAdapter(h.fetchImpl, {
+      bidTimeoutMs: 0,
+      allowedProviders: [allowed, other],
+    }).allocateAndLease({
+      spec: SPEC,
+      allowedProviders: new Set([other, stranger]),
+    });
+    expect(h.leased).toEqual([{ dseq: "1", provider: other }]);
+  });
+
+  it("providerPinRefusal names an unsatisfiable list BEFORE anything is paid, and is undefined otherwise", () => {
+    const h = harnessWith();
+    const adapter = makeAdapter(h.fetchImpl, {
+      allowedProviders: [allowed],
+    });
+    expect(adapter.providerPinRefusal(new Set([stranger]))).toMatch(
+      /share no provider/
+    );
+    expect(adapter.providerPinRefusal(new Set([allowed, stranger]))).toBe(
+      undefined
+    );
+    expect(
+      makeAdapter(h.fetchImpl, {}).providerPinRefusal(new Set([stranger]))
+    ).toBe(undefined);
+    expect(h.leased).toEqual([]);
   });
 });
 
@@ -1647,6 +2078,73 @@ describe("AkashComputeAdapter failure containment", () => {
   });
 });
 
+describe("AkashComputeAdapter funding refusal (bug.5685)", () => {
+  const withBody = (body: string, status: number) =>
+    vi.fn<typeof fetch>(async () => new Response(body, { status }));
+  const refusal = async (body: string, status: number) =>
+    (await makeAdapter(withBody(body, status))
+      .balances()
+      .catch((e: unknown) => e)) as AkashComputeError;
+
+  it("takes a structured providerCode ONLY from an allowlisted code on a 402, never from the message", async () => {
+    for (const code of ["insufficient_balance", "payment_required"])
+      expect(
+        (await refusal(JSON.stringify({ code, message: "x" }), 402))
+          .providerCode
+      ).toBe(code);
+    // another code, no code, prose in the message only: no providerCode
+    expect(
+      (await refusal('{"code":"card_declined"}', 402)).providerCode
+    ).toBeUndefined();
+    expect(
+      (await refusal('{"message":"insufficient_balance"}', 402)).providerCode
+    ).toBeUndefined();
+    expect((await refusal("not json", 402)).providerCode).toBeUndefined();
+    // the same code on any other status is not a funding refusal
+    expect(
+      (await refusal('{"code":"insufficient_balance"}', 422)).providerCode
+    ).toBeUndefined();
+    expect(
+      (await refusal('{"code":"insufficient_balance"}', 500)).providerCode
+    ).toBeUndefined();
+  });
+
+  it("a 402 at the DEPLOYMENT POST surfaces providerCode with no rollback (nothing opened)", async () => {
+    const h = harness({ providers: [providerEntry("akash1zen")] });
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) =>
+      String(url) === `${BASE}/v1/deployments` && init?.method === "POST"
+        ? jsonResponse({ code: "insufficient_balance" }, 402)
+        : h.fetchImpl(url, init)
+    );
+    const err = (await makeAdapter(fetchImpl)
+      .allocateAndLease({ spec: SPEC })
+      .catch((e: unknown) => e)) as AkashComputeError;
+    expect(err).toBeInstanceOf(AkashComputeError);
+    expect(err.httpStatus).toBe(402);
+    expect(err.providerCode).toBe("insufficient_balance");
+    expect(err.rolledBackDseq).toBeUndefined();
+    expect(h.deletes).toEqual([]);
+  });
+
+  it("a 402 at the LEASE POST is wrapped by the verified close: no providerCode, rolledBackDseq set", async () => {
+    const h = harness({
+      providers: [providerEntry("akash1zen")],
+      bids: (dseq) => [bidEntry(dseq, "akash1zen", "100")],
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) =>
+      String(url) === `${BASE}/v1/leases` && init?.method === "POST"
+        ? jsonResponse({ code: "insufficient_balance" }, 402)
+        : h.fetchImpl(url, init)
+    );
+    const err = (await makeAdapter(fetchImpl)
+      .allocateAndLease({ spec: SPEC })
+      .catch((e: unknown) => e)) as AkashComputeError;
+    expect(err.httpStatus).toBe(402);
+    expect(err.providerCode).toBeUndefined();
+    expect(err.rolledBackDseq).toBe("1");
+  });
+});
+
 describe("AkashComputeAdapter transaction boundary (task.5095)", () => {
   it("allocates, publishes the handle before leasing, and returns without waiting for boot", async () => {
     const h = harness({
@@ -1865,5 +2363,73 @@ describe("Console list pagination contract (task.5132)", () => {
     await adapter.allocationCursor();
     expect(requested.length).toBeGreaterThan(0);
     for (const l of requested) expect(l).toBeLessThanOrEqual(100);
+  });
+});
+
+describe("recovery allocation money policy", () => {
+  const policy = {
+    pricingDenom: "uact" as const,
+    pricingAmount: 100 as const,
+    initialEscrowUsd: 0.5 as const,
+  };
+  it("submits native rate policy and proposed deposit field with matching SDL hash; ordinary defaults remain", async () => {
+    const h = harness({
+      providers: [providerEntry("p1")],
+      bids: (dseq) => [
+        {
+          bid: {
+            id: { dseq, gseq: 1, oseq: 1, provider: "p1" },
+            state: "open",
+            price: { denom: "uact", amount: "67.19422" },
+          },
+        },
+      ],
+    });
+    const a = makeAdapter(h.fetchImpl, { deployDepositUsd: 4 });
+    await a.allocateAndLease({ spec: SPEC, allocationPolicy: policy });
+    const submitted = h.createBodies[0]?.data;
+    if (!submitted) throw new Error("missing submitted deployment");
+    expect(submitted.deposit).toBe(0.5);
+    expect(submitted.sdl).toContain("denom: uact");
+    expect(submitted.sdl).toContain("amount: 100");
+    expect(a.sdlHash(SPEC, policy)).toBe(
+      createHash("sha256").update(submitted.sdl).digest("hex")
+    );
+    expect(a.sdlHash(SPEC)).toBe(
+      createHash("sha256")
+        .update(
+          buildAkashSdl(SPEC, {
+            pricingDenom: "uakt",
+            pricingAmount: 10000,
+            auditors: [AKASH_OVERCLOCK_AUDITOR],
+          })
+        )
+        .digest("hex")
+    );
+  });
+  it.each([
+    ["uact", "100.000000000000000001"],
+    ["uakt", "1"],
+    ["uact", "-1"],
+  ])("cannot lease an out-of-policy bid %s %s", async (denom, amount) => {
+    const h = harness({
+      providers: [providerEntry("p1")],
+      bids: (dseq) => [
+        {
+          bid: {
+            id: { dseq, provider: "p1" },
+            state: "open",
+            price: { denom, amount },
+          },
+        },
+      ],
+    });
+    await expect(
+      makeAdapter(h.fetchImpl).allocateAndLease({
+        spec: SPEC,
+        allocationPolicy: policy,
+      })
+    ).rejects.toBeInstanceOf(AkashComputeError);
+    expect(h.leased).toEqual([]);
   });
 });

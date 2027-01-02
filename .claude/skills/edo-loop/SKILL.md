@@ -12,7 +12,7 @@ description: File a falsifiable prediction → action → outcome chain on the o
 Walk top-to-bottom. Stop at the first match. **Most agent work stops at step 1.**
 
 1. **STAY SILENT.** Outcome observable now? Routine implementation? Bug fix? Doc change? — **do not write any EDO row.** Knowledge entries are precious; not every action earns one. **≥80% of work belongs here.**
-2. **RECALL.** Before opening a new chain, search `/knowledge?mode=chains` (or `GET /api/v1/edo/chain/:id` on a known root) for an existing hypothesis in this `domain` that already covers your prediction. If one exists → step 3.
+2. **RECALL.** Before opening a new chain, search `/knowledge?mode=chains` (or `GET /api/v1/edo/chain/:id?direction=out&maxDepth=2` on a known root) for an existing hypothesis in this `domain` that already covers your prediction. If one exists → step 3.
 3. **REFINE via citation.** File your `decide` as `derives_from` THAT hypothesis. File an evidence-bearing observation as `evidence_for` THAT hypothesis. **Compound, don't branch.** This is the most valuable EDO move.
 4. **WRITE ATOMIC.** No existing chain fits AND all three gates below pass → file `hypothesize`. Subsequent `decide` + `record-outcome` auto-compound onto your one open contribution (W2.5).
 5. **EXTEND.** Anti-pattern. Don't bloat one hypothesis to cover new predictions; that's a sibling cited via `extends` / `supersedes`.
@@ -136,6 +136,5 @@ All three responses MUST carry the same `contributionId` + `branch`, with `baseC
 
 - `knowledge-syntropy-expert` — action hierarchy, REFINE_OVER_EXTEND, RECALL_BEFORE_WRITE.
 - `contribute-to-cogni` — PR lifecycle; EDO is orthogonal but often wraps the PR (see § "EDO + PRs" above).
-- `docs/spec/knowledge-syntropy.md` § The Hypothesis Loop — schema, invariants, confidence formula.
-- `work/projects/proj.knowledge-syntropy.md` — W1 + W2 + W2.5 + R0 ship this surface.
+- `https://node-template.cognidao.org/knowledge/knowledge-recall-path` § The Hypothesis Loop — schema, invariants, confidence formula.
 - `dolt-human-visuals` — if your outcome is best rendered as a chart, route through `entryType: html`.

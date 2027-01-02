@@ -9,7 +9,7 @@
  *   keyed on the new hypothesis id. The goal row MUST land on main (not a
  *   contrib branch) so the workflow's `loadGoalActivity` can read it back.
  * Scope: Operator-node control-plane I/O only. The pure loop control lives in
- *   `@cogni/knowledge-store/goal-loop` + the `GoalLoopWorkflow`; the per-tick
+ *   `@cogni-dao/knowledge-store/goal-loop` + the `GoalLoopWorkflow`; the per-tick
  *   activity bodies live in `service.server`. This module only SETS the goal.
  * Invariants:
  *   - GOAL_IS_HYPOTHESIS: a goal is a `hypothesis` row with
@@ -22,27 +22,29 @@
  *   - WORKFLOW_ID_IS_HYPOTHESIS_ID: `workflowClient.start(GoalLoopWorkflow,
  *     { workflowId: hypothesisId })` — one live loop per goal, idempotent start.
  * Side-effects: IO (Doltgres write via edoCapability; starts a Temporal workflow)
- * Links: docs/design/knowledge-goal-loop.md § MVP checklist (Start surface)
+ * Links: https://node-template.cognidao.org/knowledge/knowledge-goal-loop-design § MVP checklist (Start surface)
  * @public
  */
 
 import type { EdoCapability } from "@cogni/ai-tools";
+import {
+  DEFAULT_GOAL_STEP_GRAPH_ID,
+  GoalLoopWorkflowInputSchema,
+} from "@cogni/temporal-workflows";
 import {
   DEFAULT_LOOP_BUDGET,
   encodeGoalTags,
   JUDGE_KPI_ID,
   type LoopBudget,
   METRIC_STRATEGY_PREFIX,
-} from "@cogni/knowledge-store";
-import {
-  DEFAULT_GOAL_STEP_GRAPH_ID,
-  GoalLoopWorkflowInputSchema,
-} from "@cogni/temporal-workflows";
+} from "@cogni-dao/knowledge-store";
 import {
   type WorkflowClient,
   WorkflowExecutionAlreadyStartedError,
 } from "@temporalio/client";
 import type { Logger } from "pino";
+
+import { GOAL_LOOP_ATTRIBUTION } from "./attribution";
 
 /** The `metric:judge` binding every MVP goal uses (one-off prose-criterion KPI). */
 const JUDGE_RESOLUTION_STRATEGY =
@@ -135,18 +137,21 @@ export async function startGoal(
 
   // GOAL_ON_MAIN: file via edoCapability (system-sourced, direct-to-main) so the
   // workflow can load the row immediately. tags carry the KPI params (BUDGET_VIA_TAGS).
-  await deps.edo.hypothesize({
-    id: hypothesisId,
-    domain: input.domain,
-    title: `goal: ${input.statement}`.slice(0, 200),
-    content: input.statement,
-    evaluateAt,
-    resolutionStrategy: JUDGE_RESOLUTION_STRATEGY,
-    sourceType: "derived",
-    sourceRef: `goal-loop:start:${hypothesisId}`,
-    sourceNode: "operator",
-    tags,
-  });
+  await deps.edo.hypothesize(
+    {
+      id: hypothesisId,
+      domain: input.domain,
+      title: `goal: ${input.statement}`.slice(0, 200),
+      content: input.statement,
+      evaluateAt,
+      resolutionStrategy: JUDGE_RESOLUTION_STRATEGY,
+      sourceType: "derived",
+      sourceRef: `goal-loop:start:${hypothesisId}`,
+      sourceNode: "operator",
+      tags,
+    },
+    GOAL_LOOP_ATTRIBUTION
+  );
 
   // SINGLE_INPUT_CONTRACT: parse the workflow input through its source-of-truth
   // schema before starting (fail loud on a shape drift, not as an Activity 400).
