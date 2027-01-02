@@ -38,7 +38,7 @@
  *   `@cogni/*` workspace packages resolve from src via tsconfig.e2e-roundtrip.json, so
  *   NO prior `pnpm build` is required. Not run in PR CI (external lane, ❌ in CI).
  * ────────────────────────────────────────────────────────────────────────────
- * Links: docs/runbooks/dolthub-remote-bootstrap.md, .context/dolthub-e2e-roundtrip-plan.md
+ * Links: https://cognidao.org/knowledge/dolthub-mirror-bootstrap, .context/dolthub-e2e-roundtrip-plan.md
  * @internal
  */
 
@@ -48,19 +48,18 @@ import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { DoltgresWorkItemAdapter } from "@cogni/work-items/adapters/doltgres";
 import {
   createContributionService,
-  defaultCanMergeKnowledge,
   shapeGate,
-} from "@cogni/knowledge-store";
+} from "@cogni-dao/knowledge-store";
 import {
   buildDoltgresClient,
   createDoltgresPusher,
   DoltgresKnowledgeContributionAdapter,
   DoltgresKnowledgeStoreAdapter,
   wrapPushSafe,
-} from "@cogni/knowledge-store/adapters/doltgres";
-import { DoltgresWorkItemAdapter } from "@cogni/work-items/adapters/doltgres";
+} from "@cogni-dao/knowledge-store/adapters/doltgres";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDoltHubDatabaseEnsurer } from "@/features/nodes/dolthub-database";
@@ -235,7 +234,11 @@ describe.skipIf(!hasRequiredEnv)(
         "e2e-agent"
       );
       const patched = await wi.patch(
-        { id: created.id, set: { status: "in_progress" } } as never,
+        {
+          id: created.id,
+          reason: "Start the round trip",
+          set: { status: "in_progress" },
+        } as never,
         "e2e-agent"
       );
       expect(patched?.status).toBe("in_progress");
@@ -265,7 +268,8 @@ describe.skipIf(!hasRequiredEnv)(
 
       const svc = createContributionService({
         port: new DoltgresKnowledgeContributionAdapter({ sql }),
-        canMergeKnowledge: defaultCanMergeKnowledge,
+        canMergeKnowledge: () => true,
+        nodeAdmin: { check: async () => ({ ok: true }) },
         gates: [shapeGate],
         pushMainOnMerge,
       });
@@ -292,6 +296,7 @@ describe.skipIf(!hasRequiredEnv)(
       await svc.merge({
         principal: { id: "e2e-user", kind: "user", role: "admin" },
         contributionId: contrib.contributionId,
+        actor: { userId: "e2e-user" },
       });
       if (pushDone) await pushDone;
       expect(pushOutcome).toBe("ok");

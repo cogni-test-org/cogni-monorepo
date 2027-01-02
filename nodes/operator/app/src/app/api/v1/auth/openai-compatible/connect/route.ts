@@ -13,7 +13,7 @@
  *   - SOFT_DELETE: Revokes previous active connection for same provider before inserting
  *   - TOKENS_NEVER_LOGGED: Endpoint URL and API key never appear in logs
  * Side-effects: IO (HTTP probe to user endpoint, DB insert)
- * Links: docs/spec/tenant-connections.md, docs/spec/multi-provider-llm.md
+ * Links: https://node-template.cognidao.org/knowledge/tool-credential-brokering, https://node-template.cognidao.org/knowledge/multi-provider-llm-routing
  * @public
  */
 
@@ -28,6 +28,7 @@ import { z } from "zod";
 import { getContainer, resolveAppDb } from "@/bootstrap/container";
 import { getOrCreateBillingAccountForUser } from "@/lib/auth/mapping";
 import { getServerSessionUser } from "@/lib/auth/server";
+import { decodeConnectionsEncryptionKey } from "@/shared/crypto/connections-encryption-key";
 import { serverEnv } from "@/shared/env/server";
 import { makeLogger } from "@/shared/observability";
 
@@ -107,14 +108,13 @@ export async function POST(request: Request) {
 
   // Encryption setup
   const env = serverEnv();
-  const encryptionKey = env.CONNECTIONS_ENCRYPTION_KEY;
-  if (!encryptionKey) {
+  const keyBuf = decodeConnectionsEncryptionKey(env.CONNECTIONS_ENCRYPTION_KEY);
+  if (!keyBuf) {
     return NextResponse.json(
       { error: "BYO-AI not configured on this instance" },
       { status: 503 }
     );
   }
-  const keyBuf = Buffer.from(encryptionKey, "hex");
 
   const connectionId = randomUUID();
   const provider = "openai-compatible";

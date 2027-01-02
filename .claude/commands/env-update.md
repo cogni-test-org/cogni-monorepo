@@ -6,7 +6,7 @@ You are adding or changing an environment variable. **There is exactly one edit 
 old multi-surface checklist (GH secrets + `deploy-infra.sh` ×3 + `setup-secrets.ts` array +
 compose files + `SETUP_DESIGN.md`) is retired — those hand-maintained lists drifted, which is
 the entire reason `DOLTHUB_*` sat dormant despite being declared. The catalog is now the single
-source the provisioner reads. See [`docs/spec/secrets-management.md`](../../docs/spec/secrets-management.md).
+source the provisioner reads. See [`secrets-management`](https://cognidao.org/knowledge/secrets-management).
 
 ## Step 0 — Secret or plain config?
 
@@ -67,13 +67,13 @@ is actually read (`envFrom` is read once, at container start).
 ## What you do NOT touch (retired surfaces)
 
 `deploy-infra.sh` REQUIRED_SECRETS/heredoc · `provision-env.yml` per-secret `env:` maps ·
-`NODE_BASELINE_KEYS` · `SETUP_DESIGN.md` secret lists · per-key ExternalSecret YAML · pod specs.
+`SETUP_DESIGN.md` secret lists · per-key ExternalSecret YAML · pod specs.
 If you find yourself editing any of these to add a secret, the catalog-SSOT wiring has regressed —
 file it, do not hand-patch around it.
 
 ## Reference
 
-- [Secrets Management spec](../../docs/spec/secrets-management.md) — the self-serve model + invariants
-- [Per-Node Secrets Catalog design](../../docs/design/secrets-catalog-per-node.md) — the catalog model
+- [Secrets Management spec](https://cognidao.org/knowledge/secrets-management) — the self-serve model + invariants
+- [Per-Node Secrets Catalog design](https://node-template.cognidao.org/knowledge/secrets-routing-tiers) — the catalog model
 - [`/cicd-secrets-expert`](../skills/cicd-secrets-expert/SKILL.md) — decision trees + file map
-- [`docs/guides/secrets-add-new.md`](../../docs/guides/secrets-add-new.md) — CLI walkthrough
+- [`https://cognidao.org/knowledge/break-glass-secret-write`](https://cognidao.org/knowledge/break-glass-secret-write) — CLI walkthrough

@@ -9,7 +9,7 @@
  *   `ContributionService` from the container; principal is derived from the
  *   auth path. All adapter invariants enforced by the capability/adapter —
  *   handlers map known typed errors to HTTP status codes.
- * Scope: Operator-side wiring for `POST /api/v1/edo/{hypothesize,decide,record-outcome}`.
+ * Scope: Operator-side EDO HTTP wiring; does not implement persistence or domain policy.
  * Invariants:
  *   - VALIDATE_IO, AUTH_VIA_GETSESSIONUSER, PRINCIPAL_DERIVES_SOURCE
  *     (caller MUST NOT supply sourceType/sourceRef/sourceNode — those are
@@ -21,9 +21,9 @@
  *     the direct-to-main path via `edoCapability.*` — trusted humans, v0.
  *     Mirrors the same auth-routed branching rule as
  *     `POST /api/v1/knowledge/contributions`. See
- *     `docs/spec/knowledge-syntropy.md` § Write Protocol.
+ *     `https://node-template.cognidao.org/knowledge/knowledge-recall-path` § Write Protocol.
  * Side-effects: IO (HTTP response, Doltgres write via container capability)
- * Links: docs/spec/knowledge-syntropy.md § The Hypothesis Loop, packages/knowledge-store
+ * Links: https://node-template.cognidao.org/knowledge/knowledge-recall-path § The Hypothesis Loop, @cogni-dao/knowledge-store
  * @internal
  */
 
@@ -32,6 +32,8 @@ import {
   EdoHypothesizeInputSchema,
   EdoRecordOutcomeInputSchema,
 } from "@cogni/ai-tools";
+import type { SessionUser } from "@cogni/node-shared";
+import { routeAttribution } from "@cogni/work-items";
 import {
   CitationTargetNotFoundError,
   CitationTypeMismatchError,
@@ -42,11 +44,14 @@ import {
   DomainNotRegisteredError,
   EdoEntryTypeRequiresAtomicToolError,
   HypothesisMissingEvaluateAtError,
+  KnowledgeBusyError,
   KnowledgeGateError,
+  KnowledgeWriteConflictError,
+  KnowledgeWriteOutcomeUnknownError,
+  KnowledgeWriteScopeRequiredError,
   type PrincipalAuthSource,
   sessionUserToPrincipal,
-} from "@cogni/knowledge-store";
-import type { SessionUser } from "@cogni/node-shared";
+} from "@cogni-dao/knowledge-store";
 import { NextResponse } from "next/server";
 
 import { getContainer } from "@/bootstrap/container";
@@ -62,6 +67,40 @@ function authSource(request: Request): PrincipalAuthSource {
 }
 
 function mapError(e: unknown): NextResponse {
+  if (e instanceof KnowledgeWriteOutcomeUnknownError)
+    return NextResponse.json(
+      {
+        error: e.message,
+        errorCode: e.code,
+        retryable: false,
+        ...e.receipt.lookup,
+      },
+      { status: 409 }
+    );
+  if (e instanceof KnowledgeWriteConflictError)
+    return NextResponse.json(
+      {
+        error: e.message,
+        errorCode: e.receipt.code,
+        retryable: false,
+        ...e.receipt.lookup,
+      },
+      { status: 409 }
+    );
+  if (e instanceof KnowledgeWriteScopeRequiredError)
+    return NextResponse.json(
+      {
+        error: e.message,
+        errorCode: "knowledge_write_scope_required",
+        retryable: false,
+      },
+      { status: 500 }
+    );
+  if (e instanceof KnowledgeBusyError)
+    return NextResponse.json(
+      { error: e.message, retryable: true },
+      { status: 503, headers: { "Retry-After": "2" } }
+    );
   if (e instanceof HypothesisMissingEvaluateAtError)
     return NextResponse.json({ error: e.message }, { status: 400 });
   if (e instanceof CitationTargetNotFoundError)
@@ -240,25 +279,28 @@ export async function handleHypothesize(
   );
   const edo = getContainer().edoCapability;
   try {
-    const entry = await edo.hypothesize({
-      id: parsed.data.id,
-      domain: parsed.data.domain,
-      title: parsed.data.title,
-      content: parsed.data.content,
-      evaluateAt: new Date(parsed.data.evaluateAt),
-      resolutionStrategy:
-        parsed.data.resolutionStrategy === "manual" ||
-        parsed.data.resolutionStrategy === undefined
-          ? null
-          : parsed.data.resolutionStrategy,
-      sourceType,
-      sourceRef,
-      sourceNode,
-      ...(parsed.data.evidenceForIds !== undefined
-        ? { evidenceForIds: parsed.data.evidenceForIds }
-        : {}),
-      ...(parsed.data.tags !== undefined ? { tags: parsed.data.tags } : {}),
-    });
+    const entry = await edo.hypothesize(
+      {
+        id: parsed.data.id,
+        domain: parsed.data.domain,
+        title: parsed.data.title,
+        content: parsed.data.content,
+        evaluateAt: new Date(parsed.data.evaluateAt),
+        resolutionStrategy:
+          parsed.data.resolutionStrategy === "manual" ||
+          parsed.data.resolutionStrategy === undefined
+            ? null
+            : parsed.data.resolutionStrategy,
+        sourceType,
+        sourceRef,
+        sourceNode,
+        ...(parsed.data.evidenceForIds !== undefined
+          ? { evidenceForIds: parsed.data.evidenceForIds }
+          : {}),
+        ...(parsed.data.tags !== undefined ? { tags: parsed.data.tags } : {}),
+      },
+      routeAttribution(sessionUser.id)
+    );
     log.info(
       {
         route: "edo.hypothesize",
@@ -342,17 +384,20 @@ export async function handleDecide(
   );
   const edo = getContainer().edoCapability;
   try {
-    const entry = await edo.decide({
-      id: parsed.data.id,
-      domain: parsed.data.domain,
-      title: parsed.data.title,
-      content: parsed.data.content,
-      derivesFromHypothesisId: parsed.data.derivesFromHypothesisId,
-      sourceType,
-      sourceRef,
-      sourceNode,
-      ...(parsed.data.tags !== undefined ? { tags: parsed.data.tags } : {}),
-    });
+    const entry = await edo.decide(
+      {
+        id: parsed.data.id,
+        domain: parsed.data.domain,
+        title: parsed.data.title,
+        content: parsed.data.content,
+        derivesFromHypothesisId: parsed.data.derivesFromHypothesisId,
+        sourceType,
+        sourceRef,
+        sourceNode,
+        ...(parsed.data.tags !== undefined ? { tags: parsed.data.tags } : {}),
+      },
+      routeAttribution(sessionUser.id)
+    );
     log.info(
       {
         route: "edo.decide",
@@ -375,8 +420,8 @@ export async function handleDecide(
 
 const CHAIN_DIRECTIONS = new Set(["out", "in", "both"] as const);
 type ChainDir = "out" | "in" | "both";
-const CHAIN_MAX_DEPTH = 10;
-const CHAIN_DEFAULT_DEPTH = 5;
+const CHAIN_MAX_DEPTH = 5;
+const CHAIN_DEFAULT_DEPTH = 2;
 
 export async function handleChainGet(
   request: Request,
@@ -416,6 +461,7 @@ export async function handleChainGet(
   const edo = getContainer().edoCapability;
   const log = getContainer().log;
   try {
+    // @cogni-dao/knowledge-store@0.45.0 GetChainParams accepts only { rootId, direction?, maxDepth? } (no AbortSignal).
     const result = await edo.getChain({ rootId, direction, maxDepth });
     log.info(
       {
@@ -503,18 +549,21 @@ export async function handleRecordOutcome(
   );
   const edo = getContainer().edoCapability;
   try {
-    const result = await edo.recordOutcome({
-      id: parsed.data.id,
-      domain: parsed.data.domain,
-      title: parsed.data.title,
-      content: parsed.data.content,
-      hypothesisId: parsed.data.hypothesisId,
-      edge: parsed.data.edge,
-      sourceType,
-      sourceRef,
-      sourceNode,
-      ...(parsed.data.tags !== undefined ? { tags: parsed.data.tags } : {}),
-    });
+    const result = await edo.recordOutcome(
+      {
+        id: parsed.data.id,
+        domain: parsed.data.domain,
+        title: parsed.data.title,
+        content: parsed.data.content,
+        hypothesisId: parsed.data.hypothesisId,
+        edge: parsed.data.edge,
+        sourceType,
+        sourceRef,
+        sourceNode,
+        ...(parsed.data.tags !== undefined ? { tags: parsed.data.tags } : {}),
+      },
+      routeAttribution(sessionUser.id)
+    );
     log.info(
       {
         route: "edo.record_outcome",
